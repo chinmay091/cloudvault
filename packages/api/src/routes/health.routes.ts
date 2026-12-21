@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { getQueueStats } from '../services/queue.service.js';
+import { requireAdminToken } from '../middlewares/auth.middleware.js';
+import { logger } from '../lib/logger.js';
 
 export const healthRoutes = Router();
 
@@ -21,7 +23,7 @@ healthRoutes.get('/live', (_req: Request, res: Response) => {
  * Readiness probe - is the service ready to accept requests?
  */
 healthRoutes.get('/ready', async (_req: Request, res: Response) => {
-  const checks: Record<string, { status: string; latency?: string; error?: string }> = {};
+  const checks: Record<string, { status: string; latency?: string }> = {};
   let allHealthy = true;
   
   // Check database
@@ -30,7 +32,8 @@ healthRoutes.get('/ready', async (_req: Request, res: Response) => {
     await prisma.$queryRaw`SELECT 1`;
     checks.database = { status: 'healthy', latency: `${Date.now() - dbStart}ms` };
   } catch (error) {
-    checks.database = { status: 'unhealthy', error: (error as Error).message };
+    logger.error({ err: error }, 'Readiness: database check failed');
+    checks.database = { status: 'unhealthy' };
     allHealthy = false;
   }
   
@@ -43,7 +46,8 @@ healthRoutes.get('/ready', async (_req: Request, res: Response) => {
       latency: `${Date.now() - queueStart}ms`,
     };
   } catch (error) {
-    checks.queue = { status: 'unhealthy', error: (error as Error).message };
+    logger.error({ err: error }, 'Readiness: queue check failed');
+    checks.queue = { status: 'unhealthy' };
     allHealthy = false;
   }
   
@@ -56,9 +60,9 @@ healthRoutes.get('/ready', async (_req: Request, res: Response) => {
 
 /**
  * GET /health/metrics
- * Basic metrics for monitoring
+ * Basic metrics for monitoring (counts span all tenants, so operator-only)
  */
-healthRoutes.get('/metrics', async (_req: Request, res: Response) => {
+healthRoutes.get('/metrics', requireAdminToken, async (_req: Request, res: Response) => {
   try {
     // Get queue stats
     const queueStats = await getQueueStats();
@@ -87,9 +91,9 @@ healthRoutes.get('/metrics', async (_req: Request, res: Response) => {
       queue: queueStats,
     });
   } catch (error) {
+    logger.error({ err: error }, 'Failed to collect metrics');
     res.status(500).json({
       error: 'Failed to collect metrics',
-      message: (error as Error).message,
     });
   }
 });

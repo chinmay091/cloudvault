@@ -40,7 +40,14 @@ fileRoutes.post(
       // Generate unique S3 key
       const fileId = nanoid();
       const s3Key = `${organizationId}/${fileId}/${filename}`;
-      
+
+      // Generate pre-signed URL first, so a failure here leaves no database record
+      const { url: uploadUrl, expiresAt } = await storageService.generateUploadUrl({
+        key: s3Key,
+        contentType,
+        contentLength: size,
+      });
+
       // Create file record in database
       const file = await fileService.createFileRecord({
         organizationId,
@@ -63,14 +70,7 @@ fileRoutes.post(
         correlationId: req.correlationId,
         details: { filename, contentType, size },
       });
-      
-      // Generate pre-signed URL from S3
-      const { url: uploadUrl, expiresAt } = await storageService.generateUploadUrl({
-        key: s3Key,
-        contentType,
-        contentLength: size,
-      });
-      
+
       res.status(201).json({
         fileId: file.id,
         uploadUrl,
@@ -274,8 +274,45 @@ fileRoutes.post(
         return;
       }
       
+      if (!(await storageService.objectExists(file.key))) {
+        res.status(400).json({
+          error: {
+            code: 'UPLOAD_NOT_FOUND',
+            message: 'No uploaded object found for this file. Upload it before confirming.',
+          },
+        });
+        return;
+      }
+
       const updatedFile = await fileService.markFileUploaded(file.id, organizationId);
-      
+
+      // Another confirm for the same file got here first
+      if (!updatedFile) {
+        res.status(409).json({
+          error: {
+            code: 'INVALID_STATE',
+            message: 'File upload is already confirmed',
+          },
+        });
+        return;
+      }
+
+      // Enqueue file for background processing
+      try {
+        await queueService.enqueueFileProcessing({
+          fileId: file.id,
+          organizationId,
+          key: file.key,
+          bucket: file.bucket,
+          mimeType: file.mimeType,
+          correlationId: req.correlationId,
+        });
+      } catch (error) {
+        // Put the file back to PENDING_UPLOAD so the confirm can be retried
+        await fileService.revertFileUploaded(file.id, organizationId);
+        throw error;
+      }
+
       await createAuditLog({
         fileId: file.id,
         organizationId,
@@ -283,17 +320,7 @@ fileRoutes.post(
         actor: apiKeyId,
         correlationId: req.correlationId,
       });
-      
-      // Enqueue file for background processing
-      await queueService.enqueueFileProcessing({
-        fileId: file.id,
-        organizationId,
-        key: file.key,
-        bucket: file.bucket,
-        mimeType: file.mimeType,
-        correlationId: req.correlationId,
-      });
-      
+
       res.json({
         data: fileService.serializeFile(updatedFile),
         message: 'File upload confirmed. Processing queued.',

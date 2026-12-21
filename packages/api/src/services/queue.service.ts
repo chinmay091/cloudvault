@@ -13,10 +13,7 @@ export const QUEUE_NAMES = {
 
 // Job types
 export const FILE_JOBS = {
-  VALIDATE_FILE: 'validate-file',
-  GENERATE_CHECKSUM: 'generate-checksum',
-  EXTRACT_METADATA: 'extract-metadata',
-  GENERATE_THUMBNAIL: 'generate-thumbnail',
+  PROCESS_FILE: 'process-file',
 } as const;
 
 // Job data interface
@@ -61,7 +58,7 @@ function getFileProcessingQueue(): Queue<FileJobData> {
 
 /**
  * Enqueue a file for processing
- * This creates multiple jobs: validate, checksum, metadata extraction
+ * The job id is derived from the file id, so enqueueing the same file twice adds one job.
  */
 export async function enqueueFileProcessing(params: {
   fileId: string;
@@ -74,19 +71,13 @@ export async function enqueueFileProcessing(params: {
   const queue = getFileProcessingQueue();
   const jobData: FileJobData = params;
   
-  // Create jobs for different processing stages
-  await Promise.all([
-    queue.add(FILE_JOBS.VALIDATE_FILE, jobData, { priority: 1 }),
-    queue.add(FILE_JOBS.GENERATE_CHECKSUM, jobData, { priority: 2 }),
-    queue.add(FILE_JOBS.EXTRACT_METADATA, jobData, { priority: 3 }),
-  ]);
+  await queue.add(FILE_JOBS.PROCESS_FILE, jobData, { jobId: processingJobId(params.fileId) });
   
-  // If it's an image, also generate thumbnail
-  if (params.mimeType.startsWith('image/')) {
-    await queue.add(FILE_JOBS.GENERATE_THUMBNAIL, jobData, { priority: 4 });
-  }
-  
-  console.log(`[QUEUE] Enqueued processing jobs for file: ${params.fileId}`);
+  console.log(`[QUEUE] Enqueued processing job for file: ${params.fileId}`);
+}
+
+export function processingJobId(fileId: string): string {
+  return `${FILE_JOBS.PROCESS_FILE}-${fileId}`;
 }
 
 /**

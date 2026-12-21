@@ -1,73 +1,97 @@
-import { Worker, Job } from 'bullmq';
+import { Worker, Job, UnrecoverableError } from 'bullmq';
 import {
   getConnection,
   QUEUE_NAMES,
   FILE_JOBS,
   FileJobData,
 } from '../config/queue.js';
+import { prisma } from '../lib/prisma.js';
+import { hashObject } from '../lib/storage.js';
+import { FileStatus } from '../../generated/prisma/index.js';
 
 /**
  * File Processing Worker
- * Handles file validation, checksum generation, and metadata extraction
+ * Reads the uploaded object, verifies its size, stores its SHA-256 and marks the file PROCESSED.
+ *
+ * Safe to re-run: every status change is a conditional update
+ * (UPLOADED -> PROCESSING -> PROCESSED | FAILED), so a repeated or concurrent run
+ * writes the same checksum and adds no second audit entry.
  */
 
-// Simulated processing functions (replace with real implementations later)
-async function validateFile(data: FileJobData): Promise<{ valid: boolean; error?: string }> {
-  console.log(`[VALIDATE] Validating file: ${data.fileId}`);
-  
-  // Simulate validation (check file exists in S3, verify size, etc.)
-  await sleep(500);
-  
-  // For now, always valid
-  return { valid: true };
-}
+export type ProcessResult =
+  | { skipped: true; status: string }
+  | { skipped: false; checksum: string; bytes: number };
 
-async function generateChecksum(data: FileJobData): Promise<string> {
-  console.log(`[CHECKSUM] Generating checksum for: ${data.fileId}`);
-  
-  // Simulate checksum generation
-  await sleep(300);
-  
-  // Return a fake checksum (in real implementation, download file and compute SHA-256)
-  return `sha256-${Date.now().toString(16)}`;
-}
+export async function processFile(job: Job<FileJobData>): Promise<ProcessResult> {
+  const { fileId, organizationId, correlationId } = job.data;
 
-async function extractMetadata(data: FileJobData): Promise<Record<string, unknown>> {
-  console.log(`[METADATA] Extracting metadata for: ${data.fileId}`);
-  
-  // Simulate metadata extraction
-  await sleep(400);
-  
-  // Return fake metadata
-  return {
-    extractedAt: new Date().toISOString(),
-    mimeType: data.mimeType,
-    processingVersion: '1.0.0',
-  };
+  // Claim the file. A retry after a crash finds it already PROCESSING.
+  await prisma.file.updateMany({
+    where: { id: fileId, organizationId, status: FileStatus.UPLOADED },
+    data: { status: FileStatus.PROCESSING },
+  });
+
+  const file = await prisma.file.findFirst({ where: { id: fileId, organizationId } });
+  if (!file || file.status !== FileStatus.PROCESSING) {
+    // Already processed, deleted, expired, or not confirmed: nothing to do
+    return { skipped: true, status: file?.status ?? 'MISSING' };
+  }
+
+  try {
+    const { checksum, bytes } = await hashObject(file.bucket, file.key);
+
+    if (BigInt(bytes) !== file.size) {
+      throw new UnrecoverableError(`Size mismatch: declared ${file.size} bytes, stored ${bytes} bytes`);
+    }
+
+    const done = await prisma.file.updateMany({
+      where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
+      data: {
+        status: FileStatus.PROCESSED,
+        checksum,
+        processingState: { processedAt: new Date().toISOString(), storedBytes: bytes },
+      },
+    });
+
+    if (done.count === 1) {
+      await prisma.auditLog.create({
+        data: { fileId, organizationId, action: 'processed', actor: 'system', correlationId, details: { checksum } },
+      });
+    }
+
+    return { skipped: false, checksum, bytes };
+  } catch (error) {
+    const lastAttempt =
+      error instanceof UnrecoverableError || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+
+    if (lastAttempt) {
+      const message = (error as Error).message;
+      const failed = await prisma.file.updateMany({
+        where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
+        data: { status: FileStatus.FAILED, processingState: { error: message } },
+      });
+
+      if (failed.count === 1) {
+        await prisma.auditLog.create({
+          data: { fileId, organizationId, action: 'processing_failed', actor: 'system', correlationId, details: { error: message } },
+        });
+      }
+    }
+
+    throw error;
+  }
 }
 
 // Process a file job based on its type
 async function processFileJob(job: Job<FileJobData>): Promise<unknown> {
-  const { data, name } = job;
-  
-  console.log(`[WORKER] Processing job: ${name} for file: ${data.fileId}`);
-  
-  switch (name) {
-    case FILE_JOBS.VALIDATE_FILE:
-      return validateFile(data);
-    
-    case FILE_JOBS.GENERATE_CHECKSUM:
-      return generateChecksum(data);
-    
-    case FILE_JOBS.EXTRACT_METADATA:
-      return extractMetadata(data);
-    
-    case FILE_JOBS.GENERATE_THUMBNAIL:
-      console.log(`[THUMBNAIL] Skipping thumbnail for: ${data.fileId} (not an image)`);
-      return { skipped: true, reason: 'Not an image or thumbnail generation not implemented' };
-    
+  console.log(`[WORKER] Processing job: ${job.name} for file: ${job.data.fileId}`);
+
+  switch (job.name) {
+    case FILE_JOBS.PROCESS_FILE:
+      return processFile(job);
+
     default:
-      throw new Error(`Unknown job type: ${name}`);
+      throw new Error(`Unknown job type: ${job.name}`);
   }
 }
 
@@ -81,24 +105,19 @@ export function createFileProcessingWorker(): Worker<FileJobData> {
       concurrency: 5, // Process 5 jobs at a time
     }
   );
-  
+
   // Event handlers
   worker.on('completed', (job, result) => {
     console.log(`[COMPLETED] Job ${job.name} for file ${job.data.fileId}:`, result);
   });
-  
+
   worker.on('failed', (job, error) => {
     console.error(`[FAILED] Job ${job?.name} for file ${job?.data.fileId}:`, error.message);
   });
-  
+
   worker.on('error', (error) => {
     console.error('[WORKER ERROR]:', error);
   });
-  
-  return worker;
-}
 
-// Utility function
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+  return worker;
 }

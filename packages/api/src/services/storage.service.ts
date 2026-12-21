@@ -83,7 +83,7 @@ export async function generateDownloadUrl(params: {
     Bucket: config.bucket,
     Key: params.key,
     ...(params.filename && {
-      ResponseContentDisposition: `attachment; filename="${params.filename}"`,
+      ResponseContentDisposition: contentDisposition(params.filename),
     }),
   });
   
@@ -94,6 +94,12 @@ export async function generateDownloadUrl(params: {
   const expiresAt = new Date(Date.now() + config.downloadExpiry * 1000);
   
   return { url, expiresAt };
+}
+
+// Quotes, backslashes and non-ASCII in the plain filename would break the header
+function contentDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
 /**

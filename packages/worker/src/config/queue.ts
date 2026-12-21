@@ -31,11 +31,14 @@ export const QUEUE_NAMES = {
 } as const;
 
 // Job types for file processing
+// One job per file: verify the stored object, compute its SHA-256, mark it PROCESSED
 export const FILE_JOBS = {
-  VALIDATE_FILE: 'validate-file',
-  GENERATE_CHECKSUM: 'generate-checksum',
-  EXTRACT_METADATA: 'extract-metadata',
-  GENERATE_THUMBNAIL: 'generate-thumbnail',
+  PROCESS_FILE: 'process-file',
+} as const;
+
+// Job types for cleanup
+export const CLEANUP_JOBS = {
+  EXPIRE_UPLOADS: 'expire-uploads',
 } as const;
 
 // Job data interfaces

@@ -5,9 +5,11 @@
     "scripts": {
         "dev": "tsx watch src/index.ts",
         "build": "tsc",
-        "typecheck": "tsc --noEmit"
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run"
     },
     "dependencies": {
+        "@aws-sdk/client-s3": "^3.600.0",
         "@cloudvault/shared": "*",
         "@prisma/client": "^5.22.0",
         "@types/node": "^20.10.0",
@@ -16,7 +18,9 @@
         "typescript": "^5.3.3"
     },
     "devDependencies": {
+        "pino-pretty": "^10.3.0",
+        "prisma": "^5.22.0",
         "tsx": "^4.7.0",
-        "pino-pretty": "^10.3.0"
+        "vitest": "^3.2.7"
     }
 }
