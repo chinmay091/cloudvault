@@ -34,6 +34,9 @@ function getS3Client(): S3Client {
         endpoint: config.endpoint,
         forcePathStyle: true, // Required for LocalStack
       }),
+      // By default the SDK signs a CRC32 of the (empty) request body into pre-signed
+      // PUT URLs, so stores that validate checksums reject the client's real upload
+      requestChecksumCalculation: 'WHEN_REQUIRED',
       // Credentials are loaded from environment or IAM role
     });
   }
