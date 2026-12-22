@@ -48,12 +48,28 @@ npm run dev
 
 | Endpoint | Description |
 |----------|-------------|
-| `POST /api/v1/admin/organizations` | Create organization |
+| `POST /api/v1/admin/organizations` | Create organization (operator only: `X-Admin-Token`) |
 | `POST /api/v1/admin/api-keys` | Create API key |
 | `POST /api/v1/files/upload-url` | Get pre-signed upload URL |
 | `GET /api/v1/files` | List files |
 | `GET /api/v1/files/:id/download-url` | Get download URL |
 | `GET /health/ready` | Health check |
+| `GET /health/metrics` | Metrics across all tenants (operator only: `X-Admin-Token`) |
+
+Notes:
+- Tenant isolation is enforced in the API: every file query is filtered by the organization of the calling API key, and object keys are prefixed with the organization ID.
+- Pre-signed download URLs are bearer URLs: one issued before a file is deleted or a key is revoked stays valid until it expires (`DOWNLOAD_URL_EXPIRY`, default 1 hour).
+- Uploads that are never confirmed are marked `FAILED` and their objects deleted by the worker once the upload URL has expired.
+
+## Tests
+
+Tests need Postgres, Redis and an S3-compatible store on localhost (CI starts them; see `.github/workflows/ci-cd.yml` for the env vars):
+
+```bash
+npm test
+```
+
+Benchmarks: see [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Project Structure
 

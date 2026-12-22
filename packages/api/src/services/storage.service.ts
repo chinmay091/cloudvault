@@ -34,6 +34,9 @@ function getS3Client(): S3Client {
         endpoint: config.endpoint,
         forcePathStyle: true, // Required for LocalStack
       }),
+      // By default the SDK signs a CRC32 of the (empty) request body into pre-signed
+      // PUT URLs, so stores that validate checksums reject the client's real upload
+      requestChecksumCalculation: 'WHEN_REQUIRED',
       // Credentials are loaded from environment or IAM role
     });
   }
@@ -83,7 +86,7 @@ export async function generateDownloadUrl(params: {
     Bucket: config.bucket,
     Key: params.key,
     ...(params.filename && {
-      ResponseContentDisposition: `attachment; filename="${params.filename}"`,
+      ResponseContentDisposition: contentDisposition(params.filename),
     }),
   });
   
@@ -94,6 +97,12 @@ export async function generateDownloadUrl(params: {
   const expiresAt = new Date(Date.now() + config.downloadExpiry * 1000);
   
   return { url, expiresAt };
+}
+
+// Quotes, backslashes and non-ASCII in the plain filename would break the header
+function contentDisposition(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
 /**

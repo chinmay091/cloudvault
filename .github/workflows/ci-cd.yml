@@ -33,6 +33,15 @@ jobs:
           - 6379:6379
         options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
 
+      # S3-compatible storage for tests (LocalStack 3.8 community, pinned)
+      localstack:
+        image: localstack/localstack@sha256:b279c01f4cfb8f985a482e4014cabc1e2697b9d7a6c8c8db2e40f4d9f93687c7
+        env:
+          SERVICES: s3
+        ports:
+          - 4566:4566
+        options: --health-cmd "curl -sf http://localhost:4566/_localstack/health" --health-interval 5s --health-timeout 5s --health-retries 20
+
     steps:
       - uses: actions/checkout@v4
 
@@ -49,10 +58,19 @@ jobs:
 
       - run: npm run typecheck --if-present
 
+      - run: cd packages/api && npx prisma db push --skip-generate
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/cloudvault_test
+
       - run: npm test --if-present
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/cloudvault_test
           REDIS_URL: redis://localhost:6379
+          S3_ENDPOINT: http://localhost:4566
+          S3_BUCKET: cloudvault-test
+          AWS_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
 
   build-images:
     name: Build Docker Images

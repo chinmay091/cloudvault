@@ -54,6 +54,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-} # Set in .env; admin endpoints are disabled when empty
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/cloudvault
       - REDIS_URL=redis://redis:6379
       - S3_ENDPOINT=http://localstack:4566
@@ -78,9 +79,19 @@ services:
     profiles: ["prod"]
     environment:
       - NODE_ENV=production
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/cloudvault
       - REDIS_URL=redis://redis:6379
+      - S3_ENDPOINT=http://localstack:4566
+      - S3_BUCKET=cloudvault-files
+      - AWS_REGION=ap-south-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
+        condition: service_started
+      localstack:
         condition: service_started
     restart: unless-stopped
 

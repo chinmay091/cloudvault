@@ -11,6 +11,10 @@ dist/
 .env
 .env.local
 .env.*.local
+.env.prod
+
+# Benchmark seed output (holds a local API key)
+bench/.seed.json
 
 # Prisma generated
 **/generated/

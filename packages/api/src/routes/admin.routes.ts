@@ -1,6 +1,6 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { createOrganization, createApiKey } from '../services/auth.service.js';
-import { authMiddleware, requirePermission } from '../middlewares/auth.middleware.js';
+import { authMiddleware, requirePermission, requireAdminToken } from '../middlewares/auth.middleware.js';
 import { prisma } from '../lib/prisma.js';
 
 export const adminRoutes = Router();
@@ -8,10 +8,11 @@ export const adminRoutes = Router();
 /**
  * POST /api/v1/admin/organizations
  * Create a new organization with an API key
- * Note: In production, this should be protected or disabled
+ * Requires the operator's X-Admin-Token
  */
 adminRoutes.post(
   '/organizations',
+  requireAdminToken,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { name } = req.body;

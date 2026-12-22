@@ -107,7 +107,7 @@ export async function updateFileStatus(
   processingState?: Record<string, unknown>
 ) {
   return prisma.file.update({
-    where: { id: fileId },
+    where: { id: fileId, organizationId },
     data: {
       status,
       ...(processingState && { processingState: processingState as Prisma.InputJsonValue }),
@@ -117,9 +117,30 @@ export async function updateFileStatus(
 
 /**
  * Mark file as uploaded (called after S3 upload confirmation)
+ * Only moves PENDING_UPLOAD -> UPLOADED, so concurrent confirms succeed once.
+ * Returns null if the file was not pending.
  */
 export async function markFileUploaded(fileId: string, organizationId: string) {
-  return updateFileStatus(fileId, organizationId, FileStatus.UPLOADED);
+  const res = await prisma.file.updateMany({
+    where: { id: fileId, organizationId, status: FileStatus.PENDING_UPLOAD },
+    data: { status: FileStatus.UPLOADED },
+  });
+
+  if (res.count === 0) {
+    return null;
+  }
+
+  return prisma.file.findFirst({ where: { id: fileId, organizationId } });
+}
+
+/**
+ * Undo markFileUploaded when processing could not be queued, so the client can confirm again
+ */
+export async function revertFileUploaded(fileId: string, organizationId: string) {
+  await prisma.file.updateMany({
+    where: { id: fileId, organizationId, status: FileStatus.UPLOADED },
+    data: { status: FileStatus.PENDING_UPLOAD },
+  });
 }
 
 /**
@@ -132,7 +153,7 @@ export async function softDeleteFile(
   correlationId?: string
 ) {
   const file = await prisma.file.update({
-    where: { id: fileId },
+    where: { id: fileId, organizationId },
     data: { status: FileStatus.DELETED },
   });
   

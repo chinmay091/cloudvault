@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { validateApiKey } from '../services/auth.service.js';
 
@@ -98,4 +99,37 @@ export function requirePermission(permission: string) {
     
     next();
   };
+}
+
+/**
+ * Operator-only endpoints (creating organizations, metrics across all tenants)
+ * Requires X-Admin-Token to match the ADMIN_TOKEN env var. Disabled when ADMIN_TOKEN is unset.
+ */
+export function requireAdminToken(req: Request, res: Response, next: NextFunction): void {
+  const expected = process.env.ADMIN_TOKEN;
+  
+  if (!expected) {
+    res.status(403).json({
+      error: {
+        code: 'AUTHORIZATION_ERROR',
+        message: 'This endpoint is disabled. Set ADMIN_TOKEN to enable it.',
+      },
+    });
+    return;
+  }
+  
+  const given = req.headers['x-admin-token'];
+  const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
+  
+  if (typeof given !== 'string' || !crypto.timingSafeEqual(digest(given), digest(expected))) {
+    res.status(401).json({
+      error: {
+        code: 'AUTHENTICATION_ERROR',
+        message: 'Valid X-Admin-Token header required.',
+      },
+    });
+    return;
+  }
+  
+  next();
 }
