@@ -6,8 +6,8 @@ All numbers below come from the committed scripts in `bench/`. Nothing was tuned
 
 | | |
 |---|---|
-| Commit | `db7887a` plus uncommitted working tree (worker, fixes and tests from 21 Dec 2026). Re-run after committing and replace this line with the new hash |
-| Date | 21 Dec 2026 |
+| Commit | `6cdf6d6`, no uncommitted changes to tracked files |
+| Date | 22 Dec 2026 |
 | Machine | AMD Ryzen 9 270 (8 cores / 16 threads), 15.3 GB RAM, NVMe SSD (Micron MTFDKBA1T0QGN), Windows 11 Home |
 | API / worker | Node v24.8.0 on the Windows host, `NODE_ENV=production`, one API process, built with `npm run build` |
 | Services | Docker Desktop (WSL2 VM, 16 CPUs, 7.4 GB): `postgres:15-alpine`, `redis:7-alpine`, MinIO `minio/minio@sha256:14cea493…` (S3-compatible stand-in for R2) |
@@ -19,7 +19,7 @@ Everything runs on one laptop, so these are relative numbers for this codebase, 
 
 The URL endpoints only sign URLs. No file bytes are transferred, so these numbers exclude transfer time.
 
-**Dataset:** `bench/seed.mjs` creates one tenant through `POST /api/v1/admin/organizations` and inserts 10,000 `PROCESSED` file rows (1 KiB declared size) for it. The `File` table held 10,191 rows in total; the rest are test-suite leftovers in other tenants.
+**Dataset:** `bench/seed.mjs` creates one tenant through `POST /api/v1/admin/organizations` and inserts 10,000 `PROCESSED` file rows (1 KiB declared size) for it. The database is emptied, seeded and vacuumed before each concurrency level, so every level starts at exactly 10,000 files. The count only grows during the upload-url test, which runs last.
 
 **Method:** each endpoint runs on its own. It gets 10 s of warm-up (not recorded), then 30 s measured at a constant number of virtual users. Metadata and download-url pick a random seeded file. List picks a random page from 1–10 with `pageSize=20`. Upload-url creates a new `PENDING_UPLOAD` row on every call.
 
@@ -34,27 +34,27 @@ docker run --rm -v "$PWD/bench:/bench" -w /bench -e API_URL=http://host.docker.i
 
 ### 20 concurrent virtual users
 
-| Endpoint | Samples | p50 | p95 | p99 | Errors |
-|---|---|---|---|---|---|
-| `GET /api/v1/files` (list, page of 20) | 18,076 | 32.35 ms | 41.32 ms | 47.63 ms | 0 |
-| `GET /api/v1/files/:id` (metadata) | 17,873 | 33.03 ms | 36.80 ms | 41.24 ms | 0 |
-| `GET /api/v1/files/:id/download-url` | 17,619 | 33.50 ms | 36.97 ms | 43.79 ms | 0 |
-| `POST /api/v1/files/upload-url` | 16,190 | 36.57 ms | 40.98 ms | 45.95 ms | 0 |
+| Endpoint | Samples | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `GET /api/v1/files` (list, page of 20) | 22,970 | 25.73 ms | 28.97 ms | 31.73 ms |
+| `GET /api/v1/files/:id` (metadata) | 17,655 | 33.48 ms | 37.50 ms | 42.44 ms |
+| `GET /api/v1/files/:id/download-url` | 17,080 | 34.46 ms | 39.24 ms | 44.03 ms |
+| `POST /api/v1/files/upload-url` | 16,937 | 31.43 ms | 35.29 ms | 38.73 ms |
 
-Errors: 0 of 69,758 measured requests.
+Errors: 2 of 74,642 measured requests. k6 logged two upload-url requests that timed out while connecting (`dial: i/o timeout`). The cause was not investigated.
 
-At 20 VUs every endpoint lands near 33 ms p50, which points to a shared limit rather than per-endpoint work. It has not been investigated. Candidates: one Node process, the per-request API key lookup plus `lastUsedAt` write, and the Prisma connection pool.
+Every endpoint is roughly 4 to 6 times slower than with 1 user, which points to a shared limit rather than per-endpoint work. It has not been investigated. Candidates: one Node process, the per-request API key lookup plus `lastUsedAt` write, and the Prisma connection pool.
 
 ### 1 virtual user (uncontended)
 
-| Endpoint | Samples | p50 | p95 | p99 | Errors |
-|---|---|---|---|---|---|
-| `GET /api/v1/files` (list, page of 20) | 2,375 | 12.27 ms | 14.11 ms | 15.68 ms | 0 |
-| `GET /api/v1/files/:id` (metadata) | 4,370 | 6.54 ms | 7.65 ms | 8.34 ms | 0 |
-| `GET /api/v1/files/:id/download-url` | 3,810 | 7.49 ms | 8.89 ms | 9.89 ms | 0 |
-| `POST /api/v1/files/upload-url` | 3,298 | 8.76 ms | 10.02 ms | 10.78 ms | 0 |
+| Endpoint | Samples | p50 | p95 | p99 |
+|---|---|---|---|---|
+| `GET /api/v1/files` (list, page of 20) | 4,828 | 5.94 ms | 6.89 ms | 7.74 ms |
+| `GET /api/v1/files/:id` (metadata) | 4,325 | 5.99 ms | 8.33 ms | 10.41 ms |
+| `GET /api/v1/files/:id/download-url` | 4,500 | 6.24 ms | 7.30 ms | 8.37 ms |
+| `POST /api/v1/files/upload-url` | 3,828 | 7.35 ms | 8.88 ms | 10.03 ms |
 
-Errors: 0 of 13,853 measured requests.
+Errors: 0 of 17,481 measured requests.
 
 ## 2. BullMQ throughput: file-processing job
 
@@ -74,8 +74,12 @@ node bench/bullmq-throughput.mjs --jobs 2000 --warmup 200 --concurrency 5 --size
 
 | Worker concurrency | Jobs | Failed | Elapsed | Jobs/sec | Job p50 | Job p95 | Job p99 |
 |---|---|---|---|---|---|---|---|
-| 1 | 2,000 | 0 | 30.71 s | 65.1 | 13.8 ms | 16.0 ms | 16.8 ms |
-| **5 (production setting)** | 2,000 | 0 | 6.50 s | **307.5** | 14.7 ms | 17.1 ms | 18.6 ms |
-| 10 | 2,000 | 0 | 4.43 s | 451.8 | 19.4 ms | 24.0 ms | 26.5 ms |
+| 1 | 2,000 | 0 | 27.70 s | 72.2 | 12.5 ms | 15.1 ms | 18.3 ms |
+| **5 (production setting)** | 2,000 | 0 | 5.85 s | **342.0** | 13.1 ms | 15.8 ms | 17.7 ms |
+| 10 | 2,000 | 0 | 4.04 s | 494.8 | 18.0 ms | 22.1 ms | 24.7 ms |
 
 All 2,000 files reached `PROCESSED` in the database in every run. Each number is from a single run.
+
+## Earlier run
+
+A first run on 21 Dec 2026, on uncommitted code, gave p95 of 37 to 41 ms at 20 users and 307.5 jobs/sec at concurrency 5. Its 1-user figures were labelled 10,000 files but reused the tenant from the 20-user run, which had grown by more than 16,000 rows. The figures above replace it.
