@@ -1,5 +1,5 @@
 import { Worker, Queue } from 'bullmq';
-import { getConnection, QUEUE_NAMES, CLEANUP_JOBS } from '../config/queue.js';
+import { getConnection, QUEUE_NAMES, CLEANUP_JOBS, DEFAULT_JOB_OPTIONS } from '../config/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { deleteObject } from '../lib/storage.js';
 import { FileStatus } from '../../generated/prisma/index.js';
@@ -64,7 +64,11 @@ export async function createCleanupWorker(): Promise<{ worker: Worker; queue: Qu
   const worker = new Worker(
     QUEUE_NAMES.CLEANUP,
     async () => ({ expired: await expireStaleUploads() }),
-    { connection: getConnection() }
+    {
+      connection: getConnection(),
+      removeOnComplete: DEFAULT_JOB_OPTIONS.removeOnComplete,
+      removeOnFail: DEFAULT_JOB_OPTIONS.removeOnFail,
+    }
   );
 
   worker.on('completed', (job, result) => {

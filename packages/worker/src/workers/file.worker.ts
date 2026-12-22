@@ -3,6 +3,7 @@ import {
   getConnection,
   QUEUE_NAMES,
   FILE_JOBS,
+  DEFAULT_JOB_OPTIONS,
   FileJobData,
 } from '../config/queue.js';
 import { prisma } from '../lib/prisma.js';
@@ -103,6 +104,8 @@ export function createFileProcessingWorker(): Worker<FileJobData> {
     {
       connection: getConnection(),
       concurrency: 5, // Process 5 jobs at a time
+      removeOnComplete: DEFAULT_JOB_OPTIONS.removeOnComplete,
+      removeOnFail: DEFAULT_JOB_OPTIONS.removeOnFail,
     }
   );
 
