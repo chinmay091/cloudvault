@@ -1,8 +1,10 @@
 # CloudVault API - Multi-stage Dockerfile
 
 FROM node:20-alpine AS builder
+# Prisma needs OpenSSL to pick and load its query engine
+RUN apk add --no-cache openssl
 WORKDIR /app
-COPY package.json package-lock.json* turbo.json ./
+COPY package.json package-lock.json* turbo.json tsconfig.json ./
 COPY packages/shared/package.json ./packages/shared/
 COPY packages/api/package.json ./packages/api/
 RUN npm ci --ignore-scripts
@@ -13,6 +15,7 @@ RUN cd packages/api && npx prisma generate
 RUN npm run build --workspace=@cloudvault/api
 
 FROM node:20-alpine AS production
+RUN apk add --no-cache openssl
 WORKDIR /app
 RUN addgroup -g 1001 -S nodejs && adduser -S cloudvault -u 1001
 COPY --from=builder /app/packages/api/dist ./dist
