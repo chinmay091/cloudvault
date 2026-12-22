@@ -1,0 +1,33 @@
+name: Keep Alive
+
+# Supabase pauses free projects that go unused. /health/ready runs a database query,
+# so calling it once a day counts as activity and also reports when the site is down.
+on:
+  schedule:
+    - cron: '23 4 * * *' # daily at 04:23 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    name: Ping live site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Call /health/ready
+        env:
+          URL: https://cloudvault-api.onrender.com/health/ready
+        run: |
+          # The free Render service sleeps when idle, so the first tries may time out
+          for attempt in 1 2 3 4 5; do
+            if body=$(curl -fsS --max-time 120 "$URL") && grep -q '"status":"healthy"' <<< "$body"; then
+              echo "$body"
+              exit 0
+            fi
+            echo "Attempt $attempt failed"
+            sleep 30
+          done
+          echo "::error::$URL is not healthy"
+          exit 1
