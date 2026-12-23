@@ -28,6 +28,7 @@ export function getConnection(): IORedis {
 export const QUEUE_NAMES = {
   FILE_PROCESSING: 'file-processing',
   CLEANUP: 'cleanup',
+  WEBHOOKS: 'webhooks',
 } as const;
 
 // Job types for file processing
@@ -41,7 +42,25 @@ export const CLEANUP_JOBS = {
   EXPIRE_UPLOADS: 'expire-uploads',
 } as const;
 
+// Job types for webhooks
+export const WEBHOOK_JOBS = {
+  DELIVER: 'deliver',
+} as const;
+
+// 8 tries over about two hours: after 1, 2, 4, ... 64 minutes
+export const WEBHOOK_JOB_OPTIONS = {
+  attempts: 8,
+  backoff: { type: 'exponential' as const, delay: 60 * 1000 },
+  // The database keeps the history
+  removeOnComplete: true,
+  removeOnFail: true,
+};
+
 // Job data interfaces
+export interface WebhookJobData {
+  deliveryId: string;
+}
+
 export interface FileJobData {
   fileId: string;
   organizationId: string;

@@ -7,16 +7,19 @@ import {
   DEFAULT_JOB_OPTIONS,
   FILE_JOBS,
   FileJobData,
+  WebhookJobData,
 } from '../config/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { deleteObject } from '../lib/storage.js';
-import { FileStatus, Prisma } from '../../generated/prisma/index.js';
+import { createDeliveries, getWebhookQueue, queueDeliveries, queueDelivery } from '../lib/webhooks.js';
+import { FileStatus, Prisma, WebhookDeliveryStatus } from '../../generated/prisma/index.js';
 
 /**
  * Cleanup Worker
  * - Expires uploads that were never confirmed
  * - Requeues confirmed files whose processing job was lost
  * - Deletes the stored objects of deleted, expired and rejected files
+ * - Requeues webhook deliveries whose job was lost, and deletes old ones
  */
 
 const GRACE_SECONDS = 5 * 60;
@@ -24,6 +27,8 @@ const BATCH_SIZE = 500;
 const RUN_EVERY_MS = 15 * 60 * 1000;
 const STUCK_AFTER_MS = 10 * 60 * 1000;
 const MAX_REQUEUES = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const KEEP_DELIVERIES_MS = 30 * DAY_MS;
 
 /** Upload URLs of files created before this can no longer be used */
 function uploadCutoff(now: Date): Date {
@@ -44,16 +49,22 @@ export async function expireStaleUploads(now = new Date()): Promise<number> {
   let expired = 0;
 
   for (const file of files) {
-    // Conditional, so a confirm that lands first wins and its object is kept
-    const res = await prisma.file.updateMany({
-      where: { id: file.id, status: FileStatus.PENDING_UPLOAD },
-      data: { status: FileStatus.FAILED, processingState: { error: 'upload_expired', objectDeleted: false } },
-    });
-    if (res.count === 0) continue;
+    const deliveries = await prisma.$transaction(async (tx) => {
+      // Conditional, so a confirm that lands first wins and its object is kept
+      const res = await tx.file.updateMany({
+        where: { id: file.id, status: FileStatus.PENDING_UPLOAD },
+        data: { status: FileStatus.FAILED, processingState: { error: 'upload_expired', objectDeleted: false } },
+      });
+      if (res.count === 0) return null;
 
-    await prisma.auditLog.create({
-      data: { fileId: file.id, organizationId: file.organizationId, action: 'upload_expired', actor: 'system' },
+      await tx.auditLog.create({
+        data: { fileId: file.id, organizationId: file.organizationId, action: 'upload_expired', actor: 'system' },
+      });
+      return createDeliveries(tx, file.id, 'file.failed', 'upload_expired');
     });
+    if (!deliveries) continue;
+
+    await queueDeliveries(deliveries);
     expired++;
   }
 
@@ -113,29 +124,37 @@ export async function requeueStuckFiles(queue: Queue<FileJobData>, now = new Dat
     if (job && !(await job.isCompleted()) && !(await job.isFailed())) continue;
 
     const requeues = (file.processingState as { requeues?: number } | null)?.requeues ?? 0;
-    const giveUp = requeues >= MAX_REQUEUES;
-
     // Conditional, so a file that moved on in the meantime is left alone
-    const res = await prisma.file.updateMany({
-      where: { id: file.id, status: file.status, updatedAt: file.updatedAt },
-      data: giveUp
-        ? { status: FileStatus.FAILED, processingState: { error: 'processing_stuck' } }
-        : { processingState: { requeues: requeues + 1 } },
-    });
-    if (res.count === 0) continue;
+    const unchanged = { id: file.id, status: file.status, updatedAt: file.updatedAt };
 
-    if (giveUp) {
-      await prisma.auditLog.create({
-        data: {
-          fileId: file.id,
-          organizationId: file.organizationId,
-          action: 'processing_failed',
-          actor: 'system',
-          details: { error: 'processing_stuck' },
-        },
+    if (requeues >= MAX_REQUEUES) {
+      const deliveries = await prisma.$transaction(async (tx) => {
+        const res = await tx.file.updateMany({
+          where: unchanged,
+          data: { status: FileStatus.FAILED, processingState: { error: 'processing_stuck' } },
+        });
+        if (res.count === 0) return [];
+
+        await tx.auditLog.create({
+          data: {
+            fileId: file.id,
+            organizationId: file.organizationId,
+            action: 'processing_failed',
+            actor: 'system',
+            details: { error: 'processing_stuck' },
+          },
+        });
+        return createDeliveries(tx, file.id, 'file.failed', 'processing_failed');
       });
+      await queueDeliveries(deliveries);
       continue;
     }
+
+    const res = await prisma.file.updateMany({
+      where: unchanged,
+      data: { processingState: { requeues: requeues + 1 } },
+    });
+    if (res.count === 0) continue;
 
     // A finished job with the same id would make add() do nothing
     await job?.remove();
@@ -148,6 +167,40 @@ export async function requeueStuckFiles(queue: Queue<FileJobData>, now = new Dat
   }
 
   return requeued;
+}
+
+/**
+ * Requeue pending deliveries that have no live job. Gives up a day after the event.
+ */
+export async function requeueLostDeliveries(queue: Queue<WebhookJobData>, now = new Date()): Promise<number> {
+  await prisma.webhookDelivery.updateMany({
+    where: { status: WebhookDeliveryStatus.PENDING, createdAt: { lt: new Date(now.getTime() - DAY_MS) } },
+    data: { status: WebhookDeliveryStatus.FAILED },
+  });
+
+  const pending = await prisma.webhookDelivery.findMany({
+    where: { status: WebhookDeliveryStatus.PENDING, updatedAt: { lt: new Date(now.getTime() - STUCK_AFTER_MS) } },
+    select: { id: true },
+    orderBy: { updatedAt: 'asc' },
+    take: BATCH_SIZE,
+  });
+
+  let requeued = 0;
+  for (const { id } of pending) {
+    // Finished jobs are removed at once, so any job found is still waiting for its turn
+    if (await queue.getJob(id)) continue;
+    await queueDelivery(id);
+    requeued++;
+  }
+  return requeued;
+}
+
+/** Deliveries hold a copy of the file's details, so they are not kept forever */
+export async function deleteOldDeliveries(now = new Date()): Promise<number> {
+  const { count } = await prisma.webhookDelivery.deleteMany({
+    where: { createdAt: { lt: new Date(now.getTime() - KEEP_DELIVERIES_MS) } },
+  });
+  return count;
 }
 
 export async function createCleanupWorker(): Promise<{ worker: Worker; queue: Queue; fileQueue: Queue<FileJobData> }> {
@@ -166,6 +219,8 @@ export async function createCleanupWorker(): Promise<{ worker: Worker; queue: Qu
     async () => ({
       expired: await expireStaleUploads(),
       requeued: await requeueStuckFiles(fileQueue),
+      deliveriesRequeued: await requeueLostDeliveries(getWebhookQueue()),
+      deliveriesDeleted: await deleteOldDeliveries(),
       objectsDeleted: await deleteUnusedObjects(),
     }),
     {

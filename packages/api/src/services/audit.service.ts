@@ -28,6 +28,8 @@ export const AuditActions = {
   ACCESSED: 'accessed',
   API_KEY_CREATED: 'api_key_created',
   API_KEY_REVOKED: 'api_key_revoked',
+  WEBHOOK_CREATED: 'webhook_created',
+  WEBHOOK_DELETED: 'webhook_deleted',
 } as const;
 
 /**

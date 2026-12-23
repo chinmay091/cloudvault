@@ -1,5 +1,7 @@
 import { createFileProcessingWorker } from './workers/file.worker.js';
 import { createCleanupWorker } from './workers/cleanup.worker.js';
+import { createWebhookWorker } from './workers/webhook.worker.js';
+import { closeWebhookQueue } from './lib/webhooks.js';
 import { closeConnection } from './config/queue.js';
 import { prisma } from './lib/prisma.js';
 
@@ -13,18 +15,19 @@ async function main() {
 
   // Start the file processing worker
   const fileWorker = createFileProcessingWorker();
+  const webhookWorker = createWebhookWorker();
   const cleanup = await createCleanupWorker();
 
   console.log('✅ File processing worker started');
-  console.log('📋 Listening for jobs on queues: file-processing, cleanup');
+  console.log('📋 Listening for jobs on queues: file-processing, webhooks, cleanup');
 
   // Graceful shutdown
   const shutdown = async (signal: string) => {
     console.log(`\n${signal} received. Shutting down gracefully...`);
 
     // Close the workers (wait for current jobs to complete)
-    await Promise.all([fileWorker.close(), cleanup.worker.close()]);
-    await Promise.all([cleanup.queue.close(), cleanup.fileQueue.close()]);
+    await Promise.all([fileWorker.close(), webhookWorker.close(), cleanup.worker.close()]);
+    await Promise.all([cleanup.queue.close(), cleanup.fileQueue.close(), closeWebhookQueue()]);
     console.log('📤 Worker stopped');
 
     // Close Redis and database connections

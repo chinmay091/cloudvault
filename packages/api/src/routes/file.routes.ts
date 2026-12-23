@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { nanoid } from 'nanoid';
 import { authMiddleware, requirePermission } from '../middlewares/auth.middleware.js';
-import { uploadRequestSchema, listFilesQuerySchema } from '../validators/file.validators.js';
+import { uploadRequestSchema, listFilesQuerySchema, searchFilesQuerySchema } from '../validators/file.validators.js';
 import * as fileService from '../services/file.service.js';
 import * as storageService from '../services/storage.service.js';
 import * as queueService from '../services/queue.service.js';
@@ -107,6 +107,35 @@ fileRoutes.get(
       const result = await fileService.listFiles(organizationId, validation.data);
       
       res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/files/search?q=
+ * Search files by name, tag and contents
+ */
+fileRoutes.get(
+  '/search',
+  requirePermission('read'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const validation = searchFilesQuerySchema.safeParse(req.query);
+      
+      if (!validation.success) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Invalid query parameters',
+            details: validation.error.errors,
+          },
+        });
+        return;
+      }
+      
+      res.json(await fileService.searchFiles(req.auth!.organizationId, validation.data));
     } catch (error) {
       next(error);
     }

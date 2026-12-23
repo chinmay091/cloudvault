@@ -5,6 +5,8 @@ import { S3Client, PutObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s
 import { prisma } from '../src/lib/prisma.js';
 import { processFile } from '../src/workers/file.worker.js';
 import { createCleanupWorker, deleteUnusedObjects, expireStaleUploads, requeueStuckFiles } from '../src/workers/cleanup.worker.js';
+import { closeWebhookQueue } from '../src/lib/webhooks.js';
+import { pdf } from './fixtures.js';
 import { closeConnection, CLEANUP_JOBS, FileJobData, getConnection } from '../src/config/queue.js';
 
 const bucket = process.env.S3_BUCKET!;
@@ -65,6 +67,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await closeWebhookQueue();
   await closeConnection();
   await prisma.$disconnect();
 });
@@ -81,6 +84,25 @@ describe('processFile', () => {
     expect(after.status).toBe('PROCESSED');
     expect(after.checksum).toBe(sha256(content));
     expect(await auditCount(file.id, 'processed')).toBe(1);
+  });
+
+  it('stores extracted metadata and searchable text', async () => {
+    const content = pdf(['Turbines were inspected'], { title: 'Report' });
+    const file = await makeFile({ status: 'UPLOADED', content, mimeType: 'application/pdf' });
+
+    await processFile(fakeJob(file));
+
+    expect((await load(file.id)).extractedMetadata).toEqual({ pageCount: 1, title: 'Report', author: null });
+    const rows = await prisma.$queryRaw<{ text: string; hit: boolean }[]>`
+      SELECT "text", "tsv" @@ to_tsquery('english', 'inspect & report') AS hit FROM "FileText" WHERE "fileId" = ${file.id}`;
+    expect(rows).toEqual([{ text: 'Report\nTurbines were inspected', hit: true }]);
+  });
+
+  it('a file that cannot be read is still PROCESSED, with a note', async () => {
+    const file = await makeFile({ status: 'UPLOADED', content: '%PDF-1.7 damaged', mimeType: 'application/pdf' });
+    await processFile(fakeJob(file));
+    expect(await load(file.id)).toMatchObject({ status: 'PROCESSED', extractedMetadata: { error: 'unreadable' } });
+    expect(await prisma.fileText.count({ where: { fileId: file.id } })).toBe(0);
   });
 
   it('re-running a finished job changes nothing', async () => {

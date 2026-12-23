@@ -98,6 +98,59 @@ export async function listFiles(
 }
 
 /**
+ * Search an organization's files by name, tag and contents, best matches first.
+ * Names and tags match any part of the word; contents match whole words, in any form
+ * ("invoice" finds "invoices").
+ */
+export async function searchFiles(
+  organizationId: string,
+  options: { q: string; tag?: string; page: number; pageSize: number }
+) {
+  const { q, tag, page, pageSize } = options;
+  const pattern = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  const query = Prisma.sql`websearch_to_tsquery('english', ${q})`;
+
+  // Contents are searched on their own first, so Postgres can use the text index
+  const matches = Prisma.sql`
+    WITH content AS MATERIALIZED (
+      SELECT "fileId", ts_rank("tsv", ${query}) AS rank FROM "FileText" WHERE "tsv" @@ ${query}
+    ), matches AS (
+      SELECT f."id", f."createdAt", content.rank AS content_rank,
+        f."originalName" ILIKE ${pattern} AS in_name,
+        EXISTS (SELECT 1 FROM unnest(f."tags") t WHERE t ILIKE ${pattern}) AS in_tags
+      FROM "File" f LEFT JOIN content ON content."fileId" = f."id"
+      WHERE f."organizationId" = ${organizationId} AND f."status" <> 'DELETED'
+        ${tag === undefined ? Prisma.empty : Prisma.sql`AND ${tag} = ANY(f."tags")`}
+    )`;
+  const found = Prisma.sql`(in_name OR in_tags OR content_rank IS NOT NULL)`;
+
+  const [rows, [{ total }]] = await Promise.all([
+    prisma.$queryRaw<{ id: string; snippet: string | null }[]>`
+      ${matches}, page AS (
+        SELECT *, in_name::int + in_tags::int + COALESCE(content_rank, 0) AS score FROM matches
+        WHERE ${found} ORDER BY score DESC, "createdAt" DESC, "id" LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
+      )
+      SELECT page."id", CASE WHEN content_rank IS NOT NULL THEN
+        ts_headline('english', t."text", ${query}, 'MaxFragments=1, MaxWords=25, MinWords=10, StartSel="", StopSel=""')
+      END AS snippet
+      FROM page LEFT JOIN "FileText" t ON t."fileId" = page."id"
+      ORDER BY score DESC, page."createdAt" DESC, page."id"`,
+    prisma.$queryRaw<{ total: number }[]>`${matches} SELECT count(*)::int AS total FROM matches WHERE ${found}`,
+  ]);
+
+  const files = await prisma.file.findMany({ where: { id: { in: rows.map((r) => r.id) }, organizationId } });
+  const byId = new Map(files.map((file) => [file.id, file]));
+
+  return {
+    data: rows.flatMap(({ id, snippet }) => {
+      const file = byId.get(id);
+      return file ? [{ ...serializeFile(file), snippet }] : [];
+    }),
+    pagination: { page, pageSize, totalItems: total, totalPages: Math.ceil(total / pageSize) },
+  };
+}
+
+/**
  * Update file status
  */
 export async function updateFileStatus(
@@ -150,10 +203,14 @@ export async function softDeleteFile(
   fileId: string,
   audit: ReturnType<typeof auditContext>
 ) {
-  const file = await prisma.file.update({
-    where: { id: fileId, organizationId: audit.organizationId },
-    data: { status: FileStatus.DELETED, processingState: { objectDeleted: false } },
-  });
+  // What was read from the file goes with it
+  const [file] = await prisma.$transaction([
+    prisma.file.update({
+      where: { id: fileId, organizationId: audit.organizationId },
+      data: { status: FileStatus.DELETED, processingState: { objectDeleted: false }, extractedMetadata: Prisma.DbNull },
+    }),
+    prisma.fileText.deleteMany({ where: { fileId } }),
+  ]);
   
   // Create audit log
   await createAuditLog({
@@ -198,6 +255,7 @@ export function serializeFile(file: {
   status: FileStatus;
   processingState: unknown;
   metadata: unknown;
+  extractedMetadata: unknown;
   tags: string[];
   uploadedBy: string | null;
   createdAt: Date;
@@ -211,6 +269,7 @@ export function serializeFile(file: {
     checksum: file.checksum,
     status: file.status,
     metadata: file.metadata,
+    extractedMetadata: file.extractedMetadata,
     tags: file.tags,
     createdAt: file.createdAt.toISOString(),
     updatedAt: file.updatedAt.toISOString(),

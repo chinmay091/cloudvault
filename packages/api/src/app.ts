@@ -6,6 +6,7 @@ import { requestLoggerMiddleware } from './middlewares/requestLogger.middleware.
 import { fileRoutes } from './routes/file.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
+import { webhookRoutes } from './routes/webhook.routes.js';
 
 export const app = express();
 
@@ -32,6 +33,7 @@ app.get('/', (_req, res) => {
 // API routes
 app.use('/api/v1/files', fileRoutes);
 app.use('/api/v1/admin', adminRoutes);
+app.use('/api/v1/webhooks', webhookRoutes);
 
 // Error handler
 app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

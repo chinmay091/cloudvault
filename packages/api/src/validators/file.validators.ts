@@ -40,6 +40,14 @@ export const listFilesQuerySchema = z.object({
   status: z.enum(['PENDING_UPLOAD', 'UPLOADED', 'PROCESSING', 'PROCESSED', 'FAILED']).optional(),
 });
 
+export const searchFilesQuerySchema = z.object({
+  // Postgres does not accept zero characters
+  q: z.string().transform((q) => q.replaceAll('\0', '').trim()).pipe(z.string().min(1).max(200)),
+  tag: z.string().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().positive().max(100).default(20),
+});
+
 export const listAuditLogsQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1),
   pageSize: z.coerce.number().int().positive().max(100).default(20),
