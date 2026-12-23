@@ -40,5 +40,12 @@ export const listFilesQuerySchema = z.object({
   status: z.enum(['PENDING_UPLOAD', 'UPLOADED', 'PROCESSING', 'PROCESSED', 'FAILED']).optional(),
 });
 
+export const listAuditLogsQuerySchema = z.object({
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().positive().max(100).default(20),
+  fileId: z.string().optional(),
+  action: z.string().optional(),
+});
+
 export type UploadRequest = z.infer<typeof uploadRequestSchema>;
 export type ListFilesQuery = z.infer<typeof listFilesQuerySchema>;

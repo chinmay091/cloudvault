@@ -11,6 +11,7 @@ for (const name of ['DATABASE_URL', 'REDIS_URL', 'S3_ENDPOINT']) {
 
 process.env.ADMIN_TOKEN = 'test-admin-token';
 process.env.LOG_LEVEL = 'silent';
+process.env.TRUST_PROXY_HOPS = '1';
 
 beforeAll(async () => {
   const s3 = new S3Client({ region: process.env.AWS_REGION, endpoint: process.env.S3_ENDPOINT, forcePathStyle: true });

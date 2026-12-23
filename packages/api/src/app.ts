@@ -9,6 +9,10 @@ import { healthRoutes } from './routes/health.routes.js';
 
 export const app = express();
 
+// Number of proxies in front of the API. Needed to see the client's real IP address;
+// too high a number lets clients fake it.
+app.set('trust proxy', parseInt(process.env.TRUST_PROXY_HOPS || '0', 10));
+
 // Security middleware
 app.use(helmet());
 app.use(cors());

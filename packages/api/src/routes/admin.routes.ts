@@ -1,6 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { createOrganization, createApiKey } from '../services/auth.service.js';
 import { authMiddleware, requirePermission, requireAdminToken } from '../middlewares/auth.middleware.js';
+import { createAuditLog, auditContext, listAuditLogs, AuditActions } from '../services/audit.service.js';
+import { listAuditLogsQuerySchema } from '../validators/file.validators.js';
 import { prisma } from '../lib/prisma.js';
 
 export const adminRoutes = Router();
@@ -82,6 +84,12 @@ adminRoutes.post(
         name,
         permissions: perms,
         expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+      });
+      
+      await createAuditLog({
+        ...auditContext(req),
+        action: AuditActions.API_KEY_CREATED,
+        details: { apiKeyId: apiKey.id, name: apiKey.name, permissions: apiKey.permissions },
       });
       
       res.status(201).json({
@@ -171,7 +179,43 @@ adminRoutes.delete(
       
       await prisma.apiKey.delete({ where: { id } });
       
+      await createAuditLog({
+        ...auditContext(req),
+        action: AuditActions.API_KEY_REVOKED,
+        details: { apiKeyId: apiKey.id, name: apiKey.name },
+      });
+      
       res.status(204).send();
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/admin/audit-logs
+ * List audit logs for the authenticated organization, newest first
+ */
+adminRoutes.get(
+  '/audit-logs',
+  authMiddleware,
+  requirePermission('admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const validation = listAuditLogsQuerySchema.safeParse(req.query);
+      
+      if (!validation.success) {
+        res.status(400).json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Invalid query parameters',
+            details: validation.error.errors,
+          },
+        });
+        return;
+      }
+      
+      res.json(await listAuditLogs(req.auth!.organizationId, validation.data));
     } catch (error) {
       next(error);
     }

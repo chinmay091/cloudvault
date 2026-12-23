@@ -50,6 +50,7 @@ npm run dev
 |----------|-------------|
 | `POST /api/v1/admin/organizations` | Create organization (operator only: `X-Admin-Token`) |
 | `POST /api/v1/admin/api-keys` | Create API key |
+| `GET /api/v1/admin/audit-logs` | List audit logs, filter with `fileId` and `action` |
 | `POST /api/v1/files/upload-url` | Get pre-signed upload URL |
 | `GET /api/v1/files` | List files |
 | `GET /api/v1/files/:id/download-url` | Get download URL |
@@ -60,6 +61,11 @@ Notes:
 - Tenant isolation is enforced in the API: every file query is filtered by the organization of the calling API key, and object keys are prefixed with the organization ID.
 - Pre-signed download URLs are bearer URLs: one issued before a file is deleted or a key is revoked stays valid until it expires (`DOWNLOAD_URL_EXPIRY`, default 1 hour).
 - Uploads that are never confirmed are marked `FAILED` and their objects deleted by the worker once the upload URL has expired.
+- After an upload is confirmed, the worker checks its size and compares its first bytes with the declared content type. Files that don't match are marked `FAILED`, and only `PROCESSED` files can be downloaded.
+- The stored objects of deleted and rejected files are deleted by the worker, which runs every 15 minutes.
+- Confirmed files whose processing job was lost are queued again automatically, up to 3 times.
+- An upload URL can be used again until it expires (`UPLOAD_URL_EXPIRY`, default 1 hour), so a client can still replace a file's contents after the checks.
+- Audit logs record the client's IP address. Behind a proxy, set `TRUST_PROXY_HOPS` to the number of proxies, or the proxy's address is recorded instead.
 
 ## Tests
 

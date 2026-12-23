@@ -1,3 +1,4 @@
+import { Request } from 'express';
 import { prisma } from '../lib/prisma.js';
 
 /**
@@ -30,6 +31,19 @@ export const AuditActions = {
 } as const;
 
 /**
+ * Who made the request, and from where
+ */
+export function auditContext(req: Request) {
+  return {
+    organizationId: req.auth!.organizationId,
+    actor: req.auth!.apiKeyId,
+    ipAddress: req.ip,
+    userAgent: req.headers['user-agent']?.slice(0, 500),
+    correlationId: req.correlationId,
+  };
+}
+
+/**
  * Create an audit log entry
  * This is fire-and-forget to avoid blocking the main request
  */
@@ -54,29 +68,38 @@ export async function createAuditLog(params: AuditLogParams): Promise<void> {
 }
 
 /**
- * Get audit logs for a file
+ * List an organization's audit logs, newest first
  */
-export async function getFileAuditLogs(fileId: string, organizationId: string) {
-  return prisma.auditLog.findMany({
-    where: { fileId, organizationId },
-    orderBy: { createdAt: 'desc' },
-    take: 100,
-  });
-}
-
-/**
- * Get recent audit logs for an organization
- */
-export async function getOrganizationAuditLogs(
+export async function listAuditLogs(
   organizationId: string,
-  options?: { limit?: number; action?: string }
+  options: { page: number; pageSize: number; fileId?: string; action?: string }
 ) {
-  return prisma.auditLog.findMany({
-    where: {
-      organizationId,
-      ...(options?.action && { action: options.action }),
-    },
-    orderBy: { createdAt: 'desc' },
-    take: options?.limit ?? 50,
-  });
+  const { page, pageSize, fileId, action } = options;
+  const where = { organizationId, fileId, action };
+
+  const [data, total] = await Promise.all([
+    prisma.auditLog.findMany({
+      where,
+      select: {
+        id: true,
+        fileId: true,
+        action: true,
+        actor: true,
+        ipAddress: true,
+        userAgent: true,
+        details: true,
+        correlationId: true,
+        createdAt: true,
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    prisma.auditLog.count({ where }),
+  ]);
+
+  return {
+    data,
+    pagination: { page, pageSize, totalItems: total, totalPages: Math.ceil(total / pageSize) },
+  };
 }
