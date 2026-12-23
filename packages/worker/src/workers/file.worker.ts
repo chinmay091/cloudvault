@@ -9,11 +9,14 @@ import {
 import { prisma } from '../lib/prisma.js';
 import { hashObject } from '../lib/storage.js';
 import { matchesContentType } from '../lib/file-type.js';
-import { FileStatus } from '../../generated/prisma/index.js';
+import { extractFile } from '../extract/index.js';
+import { createDeliveries, queueDeliveries } from '../lib/webhooks.js';
+import { FileStatus, Prisma } from '../../generated/prisma/index.js';
 
 /**
  * File Processing Worker
- * Reads the uploaded object, verifies its size and type, stores its SHA-256 and marks the file PROCESSED.
+ * Reads the uploaded object, verifies its size and type, extracts metadata and text,
+ * stores the results with its SHA-256 and marks the file PROCESSED.
  *
  * Safe to re-run: every status change is a conditional update
  * (UPLOADED -> PROCESSING -> PROCESSED | FAILED), so a repeated or concurrent run
@@ -50,20 +53,31 @@ export async function processFile(job: Job<FileJobData>): Promise<ProcessResult>
       throw new UnrecoverableError(`Type mismatch: contents are not ${file.mimeType}`);
     }
 
-    const done = await prisma.file.updateMany({
-      where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
-      data: {
-        status: FileStatus.PROCESSED,
-        checksum,
-        processingState: { processedAt: new Date().toISOString(), storedBytes: bytes },
-      },
-    });
+    const { metadata, text } = await extractFile(file);
 
-    if (done.count === 1) {
-      await prisma.auditLog.create({
+    const deliveries = await prisma.$transaction(async (tx) => {
+      const done = await tx.file.updateMany({
+        where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
+        data: {
+          status: FileStatus.PROCESSED,
+          checksum,
+          extractedMetadata: (metadata as Prisma.InputJsonObject | null) ?? Prisma.DbNull,
+          processingState: { processedAt: new Date().toISOString(), storedBytes: bytes },
+        },
+      });
+      if (done.count === 0) return [];
+
+      if (text) {
+        await tx.$executeRaw`
+          INSERT INTO "FileText" ("fileId", "text", "tsv")
+          VALUES (${fileId}, ${text}, to_tsvector('english', ${text}))`;
+      }
+      await tx.auditLog.create({
         data: { fileId, organizationId, action: 'processed', actor: 'system', correlationId, details: { checksum } },
       });
-    }
+      return createDeliveries(tx, fileId, 'file.processed');
+    });
+    await queueDeliveries(deliveries);
 
     return { skipped: false, checksum, bytes };
   } catch (error) {
@@ -75,16 +89,20 @@ export async function processFile(job: Job<FileJobData>): Promise<ProcessResult>
       // A rejected file is never usable, so let the cleanup worker delete its object.
       // After other errors, such as storage being down, the object is kept.
       const rejected = error instanceof UnrecoverableError;
-      const failed = await prisma.file.updateMany({
-        where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
-        data: { status: FileStatus.FAILED, processingState: { error: message, ...(rejected && { objectDeleted: false }) } },
-      });
+      const deliveries = await prisma.$transaction(async (tx) => {
+        const failed = await tx.file.updateMany({
+          where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
+          data: { status: FileStatus.FAILED, processingState: { error: message, ...(rejected && { objectDeleted: false }) } },
+        });
+        if (failed.count === 0) return [];
 
-      if (failed.count === 1) {
-        await prisma.auditLog.create({
+        await tx.auditLog.create({
           data: { fileId, organizationId, action: 'processing_failed', actor: 'system', correlationId, details: { error: message } },
         });
-      }
+        // Other messages describe our own systems, not the file
+        return createDeliveries(tx, fileId, 'file.failed', rejected ? message : 'processing_failed');
+      });
+      await queueDeliveries(deliveries);
     }
 
     throw error;

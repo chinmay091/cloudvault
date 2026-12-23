@@ -29,6 +29,7 @@ model Organization {
   // Relationships
   apiKeys   ApiKey[]
   files     File[]
+  webhooks  WebhookEndpoint[]
   
   // Timestamps
   createdAt DateTime @default(now())
@@ -95,7 +96,9 @@ model File {
   processingState Json?                   // Detailed processing info
   
   // Extracted & custom metadata
-  metadata        Json?                   // Extracted metadata (page count, dimensions, etc.)
+  metadata          Json?                 // Metadata sent by the client
+  extractedMetadata Json?                 // Extracted metadata (page count, dimensions, etc.)
+  extractedText     FileText?
   tags            String[]                // User-defined tags
   
   // Tracking
@@ -120,6 +123,56 @@ enum FileStatus {
   PROCESSED       // Processing complete, file ready
   FAILED          // Processing failed
   DELETED         // Soft deleted
+}
+
+// Searchable text of a file, kept apart from File so listing files never loads it
+model FileText {
+  fileId String                   @id
+  file   File                     @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  text   String
+  tsv    Unsupported("tsvector")? // Written by the worker together with text
+
+  @@index([tsv], type: Gin)
+}
+
+// ============================================================================
+// WEBHOOKS
+// Notify client apps when a file has been processed
+// ============================================================================
+
+model WebhookEndpoint {
+  id             String            @id @default(cuid())
+  organizationId String
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  url            String
+  secret         String            // Signs deliveries, so it cannot be stored hashed
+  createdAt      DateTime          @default(now())
+  deliveries     WebhookDelivery[]
+
+  @@index([organizationId])
+}
+
+model WebhookDelivery {
+  id             String                @id @default(cuid())
+  endpointId     String
+  endpoint       WebhookEndpoint       @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  event          String                // file.processed, file.failed
+  payload        Json
+  status         WebhookDeliveryStatus @default(PENDING)
+  attempts       Int                   @default(0)
+  responseStatus Int?                  // HTTP status of the last attempt
+  error          String?               // Why the last attempt failed
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([endpointId, createdAt])
+  @@index([status, updatedAt])
+}
+
+enum WebhookDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
 }
 
 // ============================================================================

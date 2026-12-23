@@ -46,6 +46,16 @@ export async function hashObject(
 }
 
 /**
+ * Read at most the first `maxBytes` of an object into memory
+ */
+export async function readObject(bucket: string, key: string, maxBytes: number): Promise<Uint8Array> {
+  const res = await getS3Client().send(
+    new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${maxBytes - 1}` })
+  );
+  return res.Body!.transformToByteArray();
+}
+
+/**
  * Delete an object (succeeds if it does not exist)
  */
 export async function deleteObject(bucket: string, key: string): Promise<void> {

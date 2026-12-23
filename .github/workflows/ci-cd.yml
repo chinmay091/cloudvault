@@ -58,7 +58,7 @@ jobs:
 
       - run: npm run typecheck --if-present
 
-      - run: cd packages/api && npx prisma db push --skip-generate
+      - run: cd packages/api && npx prisma migrate deploy
         env:
           DATABASE_URL: postgresql://test:test@localhost:5432/cloudvault_test
 

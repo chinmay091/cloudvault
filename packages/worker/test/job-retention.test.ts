@@ -3,6 +3,7 @@ import { Queue, Worker } from 'bullmq';
 import { prisma } from '../src/lib/prisma.js';
 import { createFileProcessingWorker } from '../src/workers/file.worker.js';
 import { createCleanupWorker } from '../src/workers/cleanup.worker.js';
+import { closeWebhookQueue } from '../src/lib/webhooks.js';
 import { closeConnection, CLEANUP_JOBS, FILE_JOBS, QUEUE_NAMES } from '../src/config/queue.js';
 
 // Finished jobs must not pile up: production Redis is small and rejects writes when full.
@@ -39,6 +40,7 @@ beforeAll(() => {
 
 afterAll(async () => {
   vi.restoreAllMocks();
+  await closeWebhookQueue();
   await closeConnection();
   await prisma.$disconnect();
 });
