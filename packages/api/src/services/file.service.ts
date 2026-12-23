@@ -110,40 +110,42 @@ export async function searchFiles(
   const pattern = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
   const query = Prisma.sql`websearch_to_tsquery('english', ${q})`;
 
-  // Contents are searched on their own first, so Postgres can use the text index
-  const matches = Prisma.sql`
+  // Contents are matched on their own first, so Postgres can use the text index.
+  // The total comes first, so it is returned even when the page is empty.
+  const rows = await prisma.$queryRaw<{ total: number; id: string | null; snippet: string | null }[]>`
     WITH content AS MATERIALIZED (
-      SELECT "fileId", ts_rank("tsv", ${query}) AS rank FROM "FileText" WHERE "tsv" @@ ${query}
-    ), matches AS (
+      SELECT t."fileId", ts_rank(t."tsv", ${query}) AS rank
+      FROM "FileText" t JOIN "File" f ON f."id" = t."fileId"
+      WHERE f."organizationId" = ${organizationId} AND t."tsv" @@ ${query}
+    ), candidates AS (
       SELECT f."id", f."createdAt", content.rank AS content_rank,
         f."originalName" ILIKE ${pattern} AS in_name,
-        EXISTS (SELECT 1 FROM unnest(f."tags") t WHERE t ILIKE ${pattern}) AS in_tags
+        EXISTS (SELECT 1 FROM unnest(f."tags") tag WHERE tag ILIKE ${pattern}) AS in_tags
       FROM "File" f LEFT JOIN content ON content."fileId" = f."id"
       WHERE f."organizationId" = ${organizationId} AND f."status" <> 'DELETED'
         ${tag === undefined ? Prisma.empty : Prisma.sql`AND ${tag} = ANY(f."tags")`}
-    )`;
-  const found = Prisma.sql`(in_name OR in_tags OR content_rank IS NOT NULL)`;
+    ), matches AS MATERIALIZED (
+      SELECT *, in_name::int + in_tags::int + COALESCE(content_rank, 0) AS score FROM candidates
+      WHERE in_name OR in_tags OR content_rank IS NOT NULL
+    ), page AS (
+      SELECT * FROM matches ORDER BY score DESC, "createdAt" DESC, "id"
+      LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
+    )
+    SELECT count.total, page."id", CASE WHEN content_rank IS NOT NULL THEN
+      ts_headline('english', t."text", ${query}, 'MaxFragments=1, MaxWords=25, MinWords=10, StartSel="", StopSel=""')
+    END AS snippet
+    FROM (SELECT count(*)::int AS total FROM matches) count
+      LEFT JOIN page ON true
+      LEFT JOIN "FileText" t ON t."fileId" = page."id"
+    ORDER BY score DESC, page."createdAt" DESC, page."id"`;
+  const { total } = rows[0];
 
-  const [rows, [{ total }]] = await Promise.all([
-    prisma.$queryRaw<{ id: string; snippet: string | null }[]>`
-      ${matches}, page AS (
-        SELECT *, in_name::int + in_tags::int + COALESCE(content_rank, 0) AS score FROM matches
-        WHERE ${found} ORDER BY score DESC, "createdAt" DESC, "id" LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
-      )
-      SELECT page."id", CASE WHEN content_rank IS NOT NULL THEN
-        ts_headline('english', t."text", ${query}, 'MaxFragments=1, MaxWords=25, MinWords=10, StartSel="", StopSel=""')
-      END AS snippet
-      FROM page LEFT JOIN "FileText" t ON t."fileId" = page."id"
-      ORDER BY score DESC, page."createdAt" DESC, page."id"`,
-    prisma.$queryRaw<{ total: number }[]>`${matches} SELECT count(*)::int AS total FROM matches WHERE ${found}`,
-  ]);
-
-  const files = await prisma.file.findMany({ where: { id: { in: rows.map((r) => r.id) }, organizationId } });
+  const files = await prisma.file.findMany({ where: { id: { in: rows.flatMap((r) => r.id ?? []) }, organizationId } });
   const byId = new Map(files.map((file) => [file.id, file]));
 
   return {
     data: rows.flatMap(({ id, snippet }) => {
-      const file = byId.get(id);
+      const file = id && byId.get(id);
       return file ? [{ ...serializeFile(file), snippet }] : [];
     }),
     pagination: { page, pageSize, totalItems: total, totalPages: Math.ceil(total / pageSize) },

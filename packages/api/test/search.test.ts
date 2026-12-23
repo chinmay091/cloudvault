@@ -70,6 +70,9 @@ describe('search', () => {
     const res = await search({ q: 'turbine', page: '2', pageSize: '1' });
     expect(res.body.data.map((f: { id: string }) => f.id)).toEqual([ids.scan]);
     expect(res.body.pagination).toEqual({ page: 2, pageSize: 1, totalItems: 2, totalPages: 2 });
+
+    const beyond = await search({ q: 'turbine', page: '9' });
+    expect(beyond.body).toMatchObject({ data: [], pagination: { totalItems: 2 } });
   });
 
   it('needs a query and the read permission', async () => {
