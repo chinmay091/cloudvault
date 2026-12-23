@@ -37,7 +37,7 @@ docker compose up -d
 
 # Setup database
 cd packages/api
-npx prisma db push
+npx prisma migrate deploy
 npx prisma generate
 
 # Run services
@@ -66,6 +66,16 @@ Notes:
 - Confirmed files whose processing job was lost are queued again automatically, up to 3 times.
 - An upload URL can be used again until it expires (`UPLOAD_URL_EXPIRY`, default 1 hour), so a client can still replace a file's contents after the checks.
 - Audit logs record the client's IP address. Behind a proxy, set `TRUST_PROXY_HOPS` to the number of proxies, or the proxy's address is recorded instead.
+
+## Database Migrations
+
+Schema changes live in `packages/api/prisma/migrations`. Apply them with `npx prisma migrate deploy` from `packages/api`, before starting code that needs them.
+
+A database created earlier with `prisma db push` needs this once first, to mark the baseline as already applied:
+
+```bash
+npx prisma migrate resolve --applied 0_init
+```
 
 ## Tests
 
