@@ -88,8 +88,17 @@ export async function deleteUnusedObjects(now = new Date()): Promise<number> {
     take: BATCH_SIZE,
   });
 
+  let deleted = 0;
+
   for (const file of files) {
-    await deleteObject(file.bucket, file.key);
+    try {
+      await deleteObject(file.bucket, file.key);
+      deleted++;
+    } catch (error) {
+      // One bad object must not block the others. It stays marked, so the next run tries again.
+      console.error(`[CLEANUP] Could not delete the object of file ${file.id}:`, (error as Error).message);
+      continue;
+    }
 
     if (file.createdAt < cutoff) {
       await prisma.file.update({
@@ -99,7 +108,7 @@ export async function deleteUnusedObjects(now = new Date()): Promise<number> {
     }
   }
 
-  return files.length;
+  return deleted;
 }
 
 /**
