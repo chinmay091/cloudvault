@@ -1,6 +1,6 @@
 import { prisma } from '../lib/prisma.js';
 import { FileStatus, Prisma } from '../../generated/prisma/index.js';
-import { createAuditLog, AuditActions } from './audit.service.js';
+import { createAuditLog, auditContext, AuditActions } from './audit.service.js';
 
 /**
  * File Service
@@ -144,26 +144,22 @@ export async function revertFileUploaded(fileId: string, organizationId: string)
 }
 
 /**
- * Soft delete a file
+ * Soft delete a file. The cleanup worker deletes its stored object.
  */
 export async function softDeleteFile(
   fileId: string,
-  organizationId: string,
-  actor: string,
-  correlationId?: string
+  audit: ReturnType<typeof auditContext>
 ) {
   const file = await prisma.file.update({
-    where: { id: fileId, organizationId },
-    data: { status: FileStatus.DELETED },
+    where: { id: fileId, organizationId: audit.organizationId },
+    data: { status: FileStatus.DELETED, processingState: { objectDeleted: false } },
   });
   
   // Create audit log
   await createAuditLog({
+    ...audit,
     fileId,
-    organizationId,
     action: AuditActions.DELETED,
-    actor,
-    correlationId,
   });
   
   return file;

@@ -19,20 +19,30 @@ function getS3Client(): S3Client {
   return s3Client;
 }
 
+const HEAD_BYTES = 4096;
+
 /**
- * Stream an object and compute its SHA-256 and byte count
+ * Stream an object and compute its SHA-256 and byte count.
+ * Also returns its first bytes, for checking the file type.
  */
-export async function hashObject(bucket: string, key: string): Promise<{ checksum: string; bytes: number }> {
+export async function hashObject(
+  bucket: string,
+  key: string
+): Promise<{ checksum: string; bytes: number; head: Buffer }> {
   const res = await getS3Client().send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   const hash = crypto.createHash('sha256');
   let bytes = 0;
+  let head = Buffer.alloc(0);
 
   for await (const chunk of res.Body as Readable) {
     hash.update(chunk);
+    if (head.length < HEAD_BYTES) {
+      head = Buffer.concat([head, chunk.subarray(0, HEAD_BYTES - head.length)]);
+    }
     bytes += chunk.length;
   }
 
-  return { checksum: hash.digest('hex'), bytes };
+  return { checksum: hash.digest('hex'), bytes, head };
 }
 
 /**

@@ -38,6 +38,8 @@ describe('tenant isolation', () => {
   });
 
   it('B cannot get a download URL for A file', async () => {
+    await prisma.file.update({ where: { id: fileId }, data: { status: 'PROCESSED' } });
+
     const asB = await api().get(`/api/v1/files/${fileId}/download-url`).set('X-API-Key', b.key);
     expect(asB.status).toBe(404);
     expect(asB.body.downloadUrl).toBeUndefined();
@@ -51,7 +53,7 @@ describe('tenant isolation', () => {
     expect(asB.status).toBe(404);
 
     const file = await prisma.file.findUnique({ where: { id: fileId } });
-    expect(file?.status).toBe('UPLOADED');
+    expect(file?.status).toBe('PROCESSED');
   });
 
   it('B cannot confirm A pending upload', async () => {
@@ -70,6 +72,16 @@ describe('tenant isolation', () => {
     const revoke = await api().delete(`/api/v1/admin/api-keys/${aKeyIds[0]}`).set('X-API-Key', b.key);
     expect(revoke.status).toBe(404);
     expect(await prisma.apiKey.count({ where: { id: aKeyIds[0] } })).toBe(1);
+  });
+
+  it('B cannot see A audit logs, even by file id', async () => {
+    const asB = await api().get(`/api/v1/admin/audit-logs?fileId=${fileId}`).set('X-API-Key', b.key);
+    expect(asB.status).toBe(200);
+    expect(asB.body.data).toEqual([]);
+    expect(asB.body.pagination.totalItems).toBe(0);
+
+    const asA = await api().get(`/api/v1/admin/audit-logs?fileId=${fileId}`).set('X-API-Key', a.key);
+    expect(asA.body.data.length).toBeGreaterThan(0);
   });
 
   it('B file actions write no audit entries against A', async () => {

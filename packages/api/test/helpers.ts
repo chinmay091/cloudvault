@@ -36,7 +36,7 @@ export async function putObject(uploadUrl: string, content: string) {
   }
 }
 
-/** Full happy path: upload-url, PUT, confirm */
+/** Upload and confirm a file. No worker runs here, so it stays UPLOADED */
 export async function uploadFile(key: string) {
   const upload = await requestUpload(key);
   await putObject(upload.uploadUrl, upload.content);

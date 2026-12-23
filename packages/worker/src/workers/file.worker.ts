@@ -8,11 +8,12 @@ import {
 } from '../config/queue.js';
 import { prisma } from '../lib/prisma.js';
 import { hashObject } from '../lib/storage.js';
+import { matchesContentType } from '../lib/file-type.js';
 import { FileStatus } from '../../generated/prisma/index.js';
 
 /**
  * File Processing Worker
- * Reads the uploaded object, verifies its size, stores its SHA-256 and marks the file PROCESSED.
+ * Reads the uploaded object, verifies its size and type, stores its SHA-256 and marks the file PROCESSED.
  *
  * Safe to re-run: every status change is a conditional update
  * (UPLOADED -> PROCESSING -> PROCESSED | FAILED), so a repeated or concurrent run
@@ -39,10 +40,14 @@ export async function processFile(job: Job<FileJobData>): Promise<ProcessResult>
   }
 
   try {
-    const { checksum, bytes } = await hashObject(file.bucket, file.key);
+    const { checksum, bytes, head } = await hashObject(file.bucket, file.key);
 
     if (BigInt(bytes) !== file.size) {
       throw new UnrecoverableError(`Size mismatch: declared ${file.size} bytes, stored ${bytes} bytes`);
+    }
+
+    if (!matchesContentType(head, file.mimeType)) {
+      throw new UnrecoverableError(`Type mismatch: contents are not ${file.mimeType}`);
     }
 
     const done = await prisma.file.updateMany({
@@ -67,9 +72,12 @@ export async function processFile(job: Job<FileJobData>): Promise<ProcessResult>
 
     if (lastAttempt) {
       const message = (error as Error).message;
+      // A rejected file is never usable, so let the cleanup worker delete its object.
+      // After other errors, such as storage being down, the object is kept.
+      const rejected = error instanceof UnrecoverableError;
       const failed = await prisma.file.updateMany({
         where: { id: fileId, organizationId, status: FileStatus.PROCESSING },
-        data: { status: FileStatus.FAILED, processingState: { error: message } },
+        data: { status: FileStatus.FAILED, processingState: { error: message, ...(rejected && { objectDeleted: false }) } },
       });
 
       if (failed.count === 1) {

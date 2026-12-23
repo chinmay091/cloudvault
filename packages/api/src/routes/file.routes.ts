@@ -5,7 +5,7 @@ import { uploadRequestSchema, listFilesQuerySchema } from '../validators/file.va
 import * as fileService from '../services/file.service.js';
 import * as storageService from '../services/storage.service.js';
 import * as queueService from '../services/queue.service.js';
-import { createAuditLog, AuditActions } from '../services/audit.service.js';
+import { createAuditLog, auditContext, AuditActions } from '../services/audit.service.js';
 
 export const fileRoutes = Router();
 
@@ -63,11 +63,9 @@ fileRoutes.post(
       
       // Create audit log
       await createAuditLog({
+        ...auditContext(req),
         fileId: file.id,
-        organizationId,
         action: AuditActions.UPLOAD_REQUESTED,
-        actor: apiKeyId,
-        correlationId: req.correlationId,
         details: { filename, contentType, size },
       });
 
@@ -124,7 +122,7 @@ fileRoutes.get(
   requirePermission('read'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { organizationId, apiKeyId } = req.auth!;
+      const { organizationId } = req.auth!;
       const file = await fileService.getFileById(req.params.id, organizationId);
       
       if (!file) {
@@ -139,11 +137,9 @@ fileRoutes.get(
       
       // Log access
       await createAuditLog({
+        ...auditContext(req),
         fileId: file.id,
-        organizationId,
         action: AuditActions.ACCESSED,
-        actor: apiKeyId,
-        correlationId: req.correlationId,
       });
       
       res.json({ data: fileService.serializeFile(file) });
@@ -162,7 +158,7 @@ fileRoutes.get(
   requirePermission('read'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { organizationId, apiKeyId } = req.auth!;
+      const { organizationId } = req.auth!;
       const file = await fileService.getFileById(req.params.id, organizationId);
       
       if (!file) {
@@ -175,7 +171,8 @@ fileRoutes.get(
         return;
       }
       
-      if (file.status !== 'PROCESSED' && file.status !== 'UPLOADED') {
+      // Only files that passed the worker's size and type checks can be downloaded
+      if (file.status !== 'PROCESSED') {
         res.status(400).json({
           error: {
             code: 'INVALID_STATE',
@@ -193,11 +190,9 @@ fileRoutes.get(
       
       // Log download request
       await createAuditLog({
+        ...auditContext(req),
         fileId: file.id,
-        organizationId,
         action: AuditActions.DOWNLOAD_REQUESTED,
-        actor: apiKeyId,
-        correlationId: req.correlationId,
       });
       
       res.json({
@@ -220,7 +215,7 @@ fileRoutes.delete(
   requirePermission('delete'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { organizationId, apiKeyId } = req.auth!;
+      const { organizationId } = req.auth!;
       const file = await fileService.getFileById(req.params.id, organizationId);
       
       if (!file) {
@@ -233,7 +228,7 @@ fileRoutes.delete(
         return;
       }
       
-      await fileService.softDeleteFile(file.id, organizationId, apiKeyId, req.correlationId);
+      await fileService.softDeleteFile(file.id, auditContext(req));
       
       res.status(204).send();
     } catch (error) {
@@ -251,7 +246,7 @@ fileRoutes.post(
   requirePermission('upload'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { organizationId, apiKeyId } = req.auth!;
+      const { organizationId } = req.auth!;
       const file = await fileService.getFileById(req.params.id, organizationId);
       
       if (!file) {
@@ -314,11 +309,9 @@ fileRoutes.post(
       }
 
       await createAuditLog({
+        ...auditContext(req),
         fileId: file.id,
-        organizationId,
         action: AuditActions.UPLOADED,
-        actor: apiKeyId,
-        correlationId: req.correlationId,
       });
 
       res.json({

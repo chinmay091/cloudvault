@@ -78,19 +78,20 @@ describe('file-processing queue', () => {
 
 describe('cleanup queue', () => {
   let queue: Queue;
+  let fileQueue: Queue;
   let worker: Worker;
 
   beforeAll(async () => {
     const existing = new Queue(QUEUE_NAMES.CLEANUP, { connection });
     await existing.obliterate({ force: true });
     await existing.close();
-    ({ queue, worker } = await createCleanupWorker());
+    ({ queue, fileQueue, worker } = await createCleanupWorker());
   });
 
   afterAll(async () => {
     await worker.close();
     await queue.obliterate({ force: true });
-    await queue.close();
+    await Promise.all([queue.close(), fileQueue.close()]);
   });
 
   it('keeps only the most recent completed jobs', async () => {

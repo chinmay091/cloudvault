@@ -24,7 +24,7 @@ async function main() {
 
     // Close the workers (wait for current jobs to complete)
     await Promise.all([fileWorker.close(), cleanup.worker.close()]);
-    await cleanup.queue.close();
+    await Promise.all([cleanup.queue.close(), cleanup.fileQueue.close()]);
     console.log('📤 Worker stopped');
 
     // Close Redis and database connections
