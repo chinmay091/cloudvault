@@ -9,7 +9,7 @@ const ids: Record<string, string> = {};
 async function addFile(orgId: string, originalName: string, opts: { text?: string; tags?: string[]; status?: string } = {}) {
   const file = await prisma.file.create({
     data: {
-      organizationId: orgId, bucket: 'b', key: `${orgId}/${originalName}`, originalName, mimeType: 'application/pdf',
+      organizationId: orgId, bucket: process.env.S3_BUCKET!, key: `${orgId}/${originalName}`, originalName, mimeType: 'application/pdf',
       size: 1n, status: (opts.status ?? 'PROCESSED') as never, tags: opts.tags ?? [], extractedMetadata: { pageCount: 2 },
     },
   });

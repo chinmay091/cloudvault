@@ -340,6 +340,20 @@ describe('deleteUnusedObjects', () => {
     expect(await objectExists(kept.key)).toBe(true);
   });
 
+  it('carries on when one object cannot be deleted', async () => {
+    const marked = { status: 'DELETED', content: 'x', processingState: { objectDeleted: false } };
+    const broken = await makeFile({ ...marked, createdAt: new Date(0) }); // The oldest, so it comes first
+    await prisma.file.update({ where: { id: broken.id }, data: { bucket: 'no-such-bucket' } });
+    const next = await makeFile({ ...marked, createdAt: longAgo() });
+
+    await deleteUnusedObjects();
+
+    expect(await objectExists(next.key)).toBe(false);
+    expect((await load(next.id)).processingState).toEqual({ objectDeleted: true });
+    expect((await load(broken.id)).processingState).toEqual({ objectDeleted: false }); // Tried again next time
+    await prisma.file.delete({ where: { id: broken.id } });
+  });
+
   it('deletes again if the client re-uploads while the upload URL is still valid', async () => {
     const file = await makeFile({ status: 'DELETED', content: 'first', processingState: { objectDeleted: false } });
     await deleteUnusedObjects();
